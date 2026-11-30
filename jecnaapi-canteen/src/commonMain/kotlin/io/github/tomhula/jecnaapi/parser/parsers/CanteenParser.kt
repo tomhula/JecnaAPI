@@ -95,10 +95,7 @@ internal object CanteenParser
         val dayStr = CommonParser.CZECH_DATE_REGEX.find(dateEle.text())?.value ?: throw ParseException("Failed to parse day date.")
         val day = LocalDate.parse(dayStr, CommonParser.CZECH_DATE_FORMAT_WITH_PADDING)
 
-        val itemDescriptionMatch = ITEM_DESCRIPTION_REGEX.find(itemDescriptionText(descriptionEle))
-        val soup = itemDescriptionMatch?.groups?.get(ItemDescriptionRegexGroups.SOUP)?.value
-        val rest = itemDescriptionMatch?.groups?.get(ItemDescriptionRegexGroups.REST)?.value
-        val description = rest?.let { ItemDescription(soup, it) }
+        val description = parseItemDescription(descriptionEle)
 
         val amount = amountEle.text().replace(" ks", "").toInt()
 
@@ -134,20 +131,9 @@ internal object CanteenParser
     {
         val orderButtonEle = menuItemEle.selectFirstOrThrow(".jidWrapLeft > a.button-link", "order button")
         val foodNameEle = menuItemEle.selectFirstOrThrow(".jidWrapCenter", "food name")
-        val itemDescriptionStr = itemDescriptionText(foodNameEle)
+        val itemDescription = parseItemDescription(foodNameEle)
         val numberText = orderButtonEle.selectFirstOrThrow(".smallBoldTitle.button-link-align", "lunch number text")
         val number = numberText.text().replace("Oběd ", "").toInt()
-
-        val itemDescription = if (itemDescriptionStr.isNotEmpty())
-        {
-            val itemDescriptionMatch = ITEM_DESCRIPTION_REGEX.find(itemDescriptionStr)
-
-            val soup = itemDescriptionMatch?.groups?.get(ItemDescriptionRegexGroups.SOUP)?.value
-            val rest = itemDescriptionMatch?.groups?.get(ItemDescriptionRegexGroups.REST)?.value
-
-            rest?.let { ItemDescription(soup, it) }
-        }
-        else null
 
         val allergens = menuItemEle.select(".textGrey > .textGrey").map { rawText(it.attr("title")) }
 
@@ -189,13 +175,33 @@ internal object CanteenParser
     private fun rawText(html: String) = Ksoup.parse(html).text()
 
     /**
-     * Converts a food description element to plain text, turning the soup separator element
-     * (e.g. `<span class="soup-sep">, </span>`) into the delimiter used by [ITEM_DESCRIPTION_REGEX]
-     * and dropping the trailing allergen `<sub>` element.
+     * Parses the description of a food element, splitting the soup and the rest of the meal directly
+     * on the soup separator element (`<span class="soup-sep">`). The trailing allergen `<sub>` element
+     * is not part of the description.
+     *
+     * Falls back to the legacy `soup ; rest` text format when no soup separator element is present.
      */
-    private fun itemDescriptionText(element: Element) = rawText(
-        element.html().substringBefore("<sub>").replaceFirst(SOUP_SEP_REGEX, " ;")
-    )
+    private fun parseItemDescription(element: Element): ItemDescription?
+    {
+        val html = element.html().substringBefore("<sub>")
+        if (html.isBlank())
+            return null
+
+        val separator = SOUP_SEP_REGEX.find(html)
+        if (separator != null)
+        {
+            val soup = rawText(html.substring(0, separator.range.first))
+            val rest = rawText(html.substring(separator.range.last + 1))
+            if (soup.isBlank() && rest.isBlank())
+                return null
+            return ItemDescription(soup.ifBlank { null }, rest)
+        }
+
+        val itemDescriptionMatch = ITEM_DESCRIPTION_REGEX.find(rawText(html))
+        val soup = itemDescriptionMatch?.groups?.get(ItemDescriptionRegexGroups.SOUP)?.value
+        val rest = itemDescriptionMatch?.groups?.get(ItemDescriptionRegexGroups.REST)?.value
+        return rest?.let { ItemDescription(soup, it) }
+    }
     
     private val EXCHANGE_ONCLICK_URL_REGEX = Regex("""'([^']+)'""")
     
