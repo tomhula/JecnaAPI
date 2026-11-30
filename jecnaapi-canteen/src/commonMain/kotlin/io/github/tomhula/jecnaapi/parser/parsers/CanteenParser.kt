@@ -60,6 +60,7 @@ internal object CanteenParser
 
     fun parseCreditText(creditEleText: String) = creditEleText
         .trim()
+        .replace('\u00A0', ' ')
         .replace(" Kč", "")
         /* Comma replaced with dot to make conversion to float possible. */
         .replace(',', '.')
@@ -71,7 +72,7 @@ internal object CanteenParser
     {
         val body = Ksoup.parse(html).selectFirstOrThrow("body")
         val table = body.selectFirstOrThrow("div.mainContext > table.tableDataShow > tbody")
-        val exchangeItemEles = table.select(".mouseOutRow")
+        val exchangeItemEles = table.select("tr").filter { !it.hasClass("bold") }
         val items = ArrayList<ExchangeItem>(exchangeItemEles.size)
 
         for (exchangeItemEle in exchangeItemEles)
@@ -83,8 +84,8 @@ internal object CanteenParser
     private fun parseExchange(element: Element): ExchangeItem
     {
         val tds = element.select("td")
-        val numberEle = tds[0]
-        val dateEle = tds[1]
+        val dateEle = tds[0]
+        val numberEle = tds[1]
         val descriptionEle = tds[2]
         val amountEle = tds[4]
         val buttonEle = tds[5].selectFirstOrThrow("input")
@@ -94,7 +95,7 @@ internal object CanteenParser
         val dayStr = CommonParser.CZECH_DATE_REGEX.find(dateEle.text())?.value ?: throw ParseException("Failed to parse day date.")
         val day = LocalDate.parse(dayStr, CommonParser.CZECH_DATE_FORMAT_WITH_PADDING)
 
-        val itemDescriptionMatch = ITEM_DESCRIPTION_REGEX.find(descriptionEle.text())
+        val itemDescriptionMatch = ITEM_DESCRIPTION_REGEX.find(itemDescriptionText(descriptionEle))
         val soup = itemDescriptionMatch?.groups?.get(ItemDescriptionRegexGroups.SOUP)?.value
         val rest = itemDescriptionMatch?.groups?.get(ItemDescriptionRegexGroups.REST)?.value
         val description = rest?.let { ItemDescription(soup, it) }
@@ -131,9 +132,9 @@ internal object CanteenParser
 
     private fun parseMenuItem(menuItemEle: Element): MenuItem
     {
-        val orderButtonEle = menuItemEle.selectFirstOrThrow(".jidWrapLeft > a", "order button")
+        val orderButtonEle = menuItemEle.selectFirstOrThrow(".jidWrapLeft > a.button-link", "order button")
         val foodNameEle = menuItemEle.selectFirstOrThrow(".jidWrapCenter", "food name")
-        val itemDescriptionStr = foodNameEle.ownText()
+        val itemDescriptionStr = itemDescriptionText(foodNameEle)
         val numberText = orderButtonEle.selectFirstOrThrow(".smallBoldTitle.button-link-align", "lunch number text")
         val number = numberText.text().replace("Oběd ", "").toInt()
 
@@ -164,12 +165,10 @@ internal object CanteenParser
             number = number,
             description = itemDescription,
             allergens = allergens,
-            price = parseCreditText(
-                orderButtonEle.selectFirstOrThrow(".important.warning.button-link-align", "order price").text()
-            ),
+            price = orderButtonEle.selectFirst(".important.warning.button-link-align")
+                ?.let { parseCreditText(it.text()) } ?: 0f,
             isEnabled = !orderButtonEle.hasClass("disabled"),
-            /* Query for the check mark in the button ele. */
-            isOrdered = orderButtonEle.selectFirst(".fa.fa-check.fa-2x") != null,
+            isOrdered = orderButtonEle.hasClass("ordered"),
             isInExchange = isOnExchange,
             orderPath = orderPath,
             putOnExchangePath = putOnExchangePath
@@ -181,15 +180,29 @@ internal object CanteenParser
         val match = AJAX_ORDER_PATH_REGEX.find(ajaxOrderCallString) 
         val orderPath = match?.groupValues?.get(1) ?: throw ParseException("Failed to parse ajaxOrder path from string: $ajaxOrderCallString.")
         
-        return orderPath
+        return orderPath.replace("&amp;", "&")
     }
     
     /* Replaces the inline JS for the amount with a fixed amount of 1. */
     private fun processPutOnExchangePath(path: String) = PUT_ON_EXCHANGE_AMOUNT_REGEX.replace(path, "1")
 
     private fun rawText(html: String) = Ksoup.parse(html).text()
+
+    /**
+     * Converts a food description element to plain text, turning the soup separator element
+     * (e.g. `<span class="soup-sep">, </span>`) into the delimiter used by [ITEM_DESCRIPTION_REGEX]
+     * and dropping the trailing allergen `<sub>` element.
+     */
+    private fun itemDescriptionText(element: Element) = rawText(
+        element.html().substringBefore("<sub>").replaceFirst(SOUP_SEP_REGEX, " ;")
+    )
     
     private val EXCHANGE_ONCLICK_URL_REGEX = Regex("""'([^']+)'""")
+    
+    /**
+     * Matches the soup separator element, e.g. `<span class="soup-sep">, </span>`.
+     */
+    private val SOUP_SEP_REGEX = Regex("""<span[^>]*class="soup-sep"[^>]*>[\s\S]*?</span>""")
     
     /**
      * Matches the part of the putOnExchange link that is the inline JS for the amount field.

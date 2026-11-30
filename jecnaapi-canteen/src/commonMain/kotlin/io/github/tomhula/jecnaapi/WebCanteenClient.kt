@@ -3,7 +3,9 @@ package io.github.tomhula.jecnaapi
 import com.fleeksoft.ksoup.Ksoup
 import io.github.tomhula.jecnaapi.data.canteen.DayMenu
 import io.github.tomhula.jecnaapi.data.canteen.ExchangeItem
+import io.github.tomhula.jecnaapi.data.canteen.Menu
 import io.github.tomhula.jecnaapi.data.canteen.MenuItem
+import io.github.tomhula.jecnaapi.data.canteen.MenuPage
 import io.github.tomhula.jecnaapi.data.canteen.Orderable
 import io.github.tomhula.jecnaapi.parser.HtmlElementNotFoundException
 import io.github.tomhula.jecnaapi.parser.ParseException
@@ -127,7 +129,17 @@ class WebCanteenClient(
 
     override suspend fun isLoggedIn() = !plainQuery("faces/secured/main.jsp").isRedirect()
 
-    override suspend fun getMenuPage() = canteenParser.parse(queryStringBody(WEB_PATH))
+    override suspend fun getMenuPage(): MenuPage
+    {
+        /* The overview page only lists the days now; each menu is lazy loaded separately. */
+        val page = canteenParser.parse(queryStringBody(WEB_PATH))
+        val menuBuilder = Menu.builder()
+
+        for (day in page.menu.days)
+            menuBuilder.addDayMenu(day, getDayMenu(day))
+
+        return MenuPage(menuBuilder.build(), page.credit)
+    }
 
     override fun getMenuAsync(days: Iterable<LocalDate>): Flow<DayMenu> = channelFlow {
         for (day in days)
